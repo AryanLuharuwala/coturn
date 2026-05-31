@@ -2664,6 +2664,27 @@ try_again:
 }
 
 #if defined(__linux__)
+/* recvmmsg() only pays off on shared "fan-in" sockets that receive datagrams
+ * from many remote peers per wakeup. In socket_input_worker() those are the
+ * per-thread multiplex-peer relay socket (one socket, all sessions' peers) and,
+ * defensively, any listener that reaches this path. A *per-session* relay socket
+ * (the normal, non-multiplex case) carries a single allocation's peer traffic,
+ * so batched receive would just pre-allocate a batch of buffers to read one
+ * datagram — all cost (buffer churn), no coalescing. Restricting the fast path
+ * to shared sockets is what lets --udp-recvmmsg be enabled on its own (the
+ * client listener still batches via dtls_listener.c) without taxing every
+ * relay socket. */
+static bool udp_recvmmsg_socket_is_shared(ioa_socket_handle s) {
+  if (!s) {
+    return false;
+  }
+  if (s->sat == LISTENER_SOCKET) {
+    return true;
+  }
+  const ioa_engine_handle e = s->e;
+  return e && (s == e->mp_sock_v4 || s == e->mp_sock_v6);
+}
+
 static int ensure_engine_recvmmsg_state(ioa_engine_handle e) {
   if (!e) {
     return -1;
@@ -3256,7 +3277,7 @@ try_start:
     }
   } else if (s->fd >= 0) { /* UDP and DTLS */
 #if defined(__linux__)
-    if (turn_params.udp_recvmmsg && !s->ssl && s->read_cb) {
+    if (turn_params.udp_recvmmsg && udp_recvmmsg_socket_is_shared(s) && !s->ssl && s->read_cb) {
       int batch_len = -1;
       if (socket_udp_read_batch_recvmmsg(s, &batch_len)) {
         /* The recvmmsg fast path allocates its own per-datagram buffers
