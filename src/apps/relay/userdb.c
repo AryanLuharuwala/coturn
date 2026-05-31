@@ -552,6 +552,34 @@ int get_user_key(int in_oauth, int *out_oauth, int *max_session_time, uint8_t *u
 
     ts = get_rest_api_timestamp((char *)usname);
 
+    /*
+     * dlx node-identity lease check (additive, opt-in via DLX_REQUIRE_NODE_ID).
+     *
+     * dlx/singleos issues short-lived capability leases whose TURN credential is
+     * username="<expiry>:<node-id>" / password=base64(HMAC-SHA1(secret,username)).
+     * The node-id is already bound into the HMAC (it is part of usname), so the
+     * cryptographic check below already authenticates it. When DLX_REQUIRE_NODE_ID
+     * is set we additionally require the lease to *name* a node: the username must
+     * carry a non-empty id after the rest-api separator. This rejects bare
+     * "<expiry>:" leases that omit a node identity. Behaviour is unchanged unless
+     * the env var is present, so default coturn semantics are preserved.
+     */
+    if (getenv("DLX_REQUIRE_NODE_ID")) {
+      char *node_id = get_real_username((char *)usname);
+      const int has_node_id = node_id && node_id[0] && (strcmp(node_id, (char *)usname) != 0);
+      if (node_id) {
+        if (has_node_id) {
+          TURN_LOG_FUNC(TURN_LOG_LEVEL_INFO, "dlx: REST lease for node-id <%s>\n", node_id);
+        }
+        free(node_id);
+      }
+      if (!has_node_id) {
+        TURN_LOG_FUNC(TURN_LOG_LEVEL_INFO, "dlx: rejecting REST credential without node-id claim\n");
+        clean_secrets_list(&sl);
+        return ret;
+      }
+    }
+
     if (!turn_time_before(ts, ctime)) {
 
       uint8_t hmac[MAXSHASIZE];
